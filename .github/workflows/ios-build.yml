@@ -1,0 +1,78 @@
+name: VOLT iOS Build
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    name: Build VOLT
+    runs-on: macos-15
+    timeout-minutes: 60
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Check Xcode
+        run: xcodebuild -version
+
+      - name: Find Xcode project
+        id: project
+        shell: bash
+        run: |
+          WORKSPACE=$(find apps/ios -name "*.xcworkspace" -print -quit)
+          PROJECT=$(find apps/ios -name "*.xcodeproj" -print -quit)
+
+          if [ -n "$WORKSPACE" ]; then
+            echo "type=workspace" >> "$GITHUB_OUTPUT"
+            echo "path=$WORKSPACE" >> "$GITHUB_OUTPUT"
+          elif [ -n "$PROJECT" ]; then
+            echo "type=project" >> "$GITHUB_OUTPUT"
+            echo "path=$PROJECT" >> "$GITHUB_OUTPUT"
+          else
+            echo "ERROR: No Xcode project found in apps/ios."
+            exit 1
+          fi
+
+      - name: List available schemes
+        run: |
+          if [ "${{ steps.project.outputs.type }}" = "workspace" ]; then
+            xcodebuild -list -workspace "${{ steps.project.outputs.path }}"
+          else
+            xcodebuild -list -project "${{ steps.project.outputs.path }}"
+          fi
+
+      - name: Build VOLT archive
+        run: |
+          if [ "${{ steps.project.outputs.type }}" = "workspace" ]; then
+            xcodebuild archive \
+              -workspace "${{ steps.project.outputs.path }}" \
+              -scheme VOLT \
+              -configuration Release \
+              -destination "generic/platform=iOS" \
+              -archivePath "$RUNNER_TEMP/VOLT.xcarchive" \
+              CODE_SIGNING_ALLOWED=NO
+          else
+            xcodebuild archive \
+              -project "${{ steps.project.outputs.path }}" \
+              -scheme VOLT \
+              -configuration Release \
+              -destination "generic/platform=iOS" \
+              -archivePath "$RUNNER_TEMP/VOLT.xcarchive" \
+              CODE_SIGNING_ALLOWED=NO
+          fi
+
+      - name: Zip archive
+        run: |
+          cd "$RUNNER_TEMP"
+          zip -r VOLT-unsigned-archive.zip VOLT.xcarchive
+
+      - name: Upload archive
+        uses: actions/upload-artifact@v4
+        with:
+          name: VOLT-iOS-Archive
+          path: ${{ runner.temp }}/VOLT-unsigned-archive.zip
+          retention-days: 14
