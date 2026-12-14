@@ -1,0 +1,111 @@
+name: VOLT iOS IPA Build
+
+on:
+  workflow_dispatch:
+  push:
+    branches:
+      - main
+    paths:
+      - "apps/ios/**"
+      - ".github/workflows/ios-build.yml"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: volt-ios-build-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    name: Build VOLT IPA
+    runs-on: macos-15
+    timeout-minutes: 45
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Select Xcode
+        run: |
+          sudo xcode-select -s /Applications/Xcode.app
+          xcodebuild -version
+
+      - name: Locate Xcode project
+        id: project
+        shell: bash
+        run: |
+          WORKSPACE=$(find apps/ios -maxdepth 4 -name "*.xcworkspace" -print -quit)
+          PROJECT=$(find apps/ios -maxdepth 4 -name "*.xcodeproj" -print -quit)
+
+          if [ -n "$WORKSPACE" ]; then
+            echo "type=workspace" >> "$GITHUB_OUTPUT"
+            echo "path=$WORKSPACE" >> "$GITHUB_OUTPUT"
+          elif [ -n "$PROJECT" ]; then
+            echo "type=project" >> "$GITHUB_OUTPUT"
+            echo "path=$PROJECT" >> "$GITHUB_OUTPUT"
+          else
+            echo "No .xcworkspace or .xcodeproj found in apps/ios."
+            exit 1
+          fi
+
+      - name: Resolve project scheme
+        id: scheme
+        shell: bash
+        run: |
+          if [ "${{ steps.project.outputs.type }}" = "workspace" ]; then
+            SCHEMES=$(xcodebuild -list -workspace "${{ steps.project.outputs.path }}")
+          else
+            SCHEMES=$(xcodebuild -list -project "${{ steps.project.outputs.path }}")
+          fi
+
+          echo "$SCHEMES"
+
+          SCHEME=$(echo "$SCHEMES" | sed -n '/Schemes:/,$p' | sed -n '2p' | xargs)
+
+          if [ -z "$SCHEME" ]; then
+            echo "Could not automatically detect an Xcode scheme."
+            exit 1
+          fi
+
+          echo "name=$SCHEME" >> "$GITHUB_OUTPUT"
+
+      - name: Build archive
+        shell: bash
+        run: |
+          if [ "${{ steps.project.outputs.type }}" = "workspace" ]; then
+            xcodebuild archive \
+              -workspace "${{ steps.project.outputs.path }}" \
+              -scheme "${{ steps.scheme.outputs.name }}" \
+              -configuration Release \
+              -sdk iphoneos \
+              -destination "generic/platform=iOS" \
+              -archivePath "$RUNNER_TEMP/VOLT.xcarchive" \
+              CODE_SIGNING_ALLOWED=NO
+          else
+            xcodebuild archive \
+              -project "${{ steps.project.outputs.path }}" \
+              -scheme "${{ steps.scheme.outputs.name }}" \
+              -configuration Release \
+              -sdk iphoneos \
+              -destination "generic/platform=iOS" \
+              -archivePath "$RUNNER_TEMP/VOLT.xcarchive" \
+              CODE_SIGNING_ALLOWED=NO
+          fi
+
+      - name: Export unsigned build
+        run: |
+          mkdir -p "$RUNNER_TEMP/volt-export"
+          xcodebuild -exportArchive \
+            -archivePath "$RUNNER_TEMP/VOLT.xcarchive" \
+            -exportPath "$RUNNER_TEMP/volt-export" \
+            -exportOptionsPlist "$GITHUB_WORKSPACE/exportOptions.plist" \
+            CODE_SIGNING_ALLOWED=NO
+
+      - name: Upload IPA artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: VOLT-iOS-Build
+          path: ${{ runner.temp }}/volt-export/*.ipa
+          if-no-files-found: warn
+          retention-days: 14
