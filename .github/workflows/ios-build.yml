@@ -1,0 +1,22 @@
+name: VOLT iOS Build
+
+on:
+  workflow_dispatch:
+
+jobs:
+  verify:
+    name: Verify VOLT Repository
+    runs-on: macos-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Check Xcode
+        run: xcodebuild -version
+
+      - name: Check iOS source
+        run: |
+          echo "Checking VOLT iOS files..."
+          find apps/ios -type f 2>/dev/null || true
+          echo "Repository check complete."
