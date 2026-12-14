@@ -1,0 +1,99 @@
+name: VOLT iOS Build
+on:
+  workflow_dispatch:
+  push:
+    branches:
+      - main
+    paths:
+      - "apps/ios/**"
+      - ".github/workflows/ios-build.yml"
+permissions:
+  contents: read
+concurrency:
+  group: volt-ios-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  build:
+    name: Build VOLT for iOS
+    runs-on: macos-15
+    timeout-minutes: 60
+    steps:
+      - name: Checkout source
+        uses: actions/checkout@v4
+      - name: Show Xcode version
+        run: |
+          xcodebuild -version
+          xcode-select -p
+      - name: Find Xcode project
+        id: project
+        shell: bash
+        run: |
+          WORKSPACE=$(find apps/ios -name "*.xcworkspace" -print -quit)
+          PROJECT=$(find apps/ios -name "*.xcodeproj" -print -quit)
+          if [ -n "$WORKSPACE" ]; then
+            echo "type=workspace" >> "$GITHUB_OUTPUT"
+            echo "path=$WORKSPACE" >> "$GITHUB_OUTPUT"
+          elif [ -n "$PROJECT" ]; then
+            echo "type=project" >> "$GITHUB_OUTPUT"
+            echo "path=$PROJECT" >> "$GITHUB_OUTPUT"
+          else
+            echo "No Xcode project found."
+            echo "Swift files alone cannot produce an IPA."
+            exit 1
+          fi
+      - name: Detect scheme
+        id: scheme
+        shell: bash
+        run: |
+          if [ "${{ steps.project.outputs.type }}" = "workspace" ]; then
+            xcodebuild -list -workspace "${{ steps.project.outputs.path }}"
+          else
+            xcodebuild -list -project "${{ steps.project.outputs.path }}"
+          fi
+          echo "Set your Xcode scheme explicitly if automatic detection is needed."
+          
+          if [ -n "${{ vars.IOS_SCHEME }}" ]; then
+            echo "name=${{ vars.IOS_SCHEME }}" >> "$GITHUB_OUTPUT"
+          else
+            echo "No IOS_SCHEME repository variable configured."
+            exit 1
+          fi
+      - name: Build iOS archive
+        shell: bash
+        run: |
+          if [ "${{ steps.project.outputs.type }}" = "workspace" ]; then
+            xcodebuild archive \
+              -workspace "${{ steps.project.outputs.path }}" \
+              -scheme "${{ steps.scheme.outputs.name }}" \
+              -configuration Release \
+              -sdk iphoneos \
+              -destination "generic/platform=iOS" \
+              -archivePath "$RUNNER_TEMP/VOLT.xcarchive" \
+              CODE_SIGNING_ALLOWED=NO
+          else
+            xcodebuild archive \
+              -project "${{ steps.project.outputs.path }}" \
+              -scheme "${{ steps.scheme.outputs.name }}" \
+              -configuration Release \
+              -sdk iphoneos \
+              -destination "generic/platform=iOS" \
+              -archivePath "$RUNNER_TEMP/VOLT.xcarchive" \
+              CODE_SIGNING_ALLOWED=NO
+          fi
+      - name: Package archive
+        run: |
+          cd "$RUNNER_TEMP"
+          zip -r VOLT-unsigned-archive.zip VOLT.xcarchive
+      - name: Upload build artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: VOLT-iOS-Unsigned-Archive
+          path: ${{ runner.temp }}/VOLT-unsigned-archive.zip
+          retention-days: 14
+### Before running it
+In GitHub:
+1. Open **Settings → Secrets and variables → Actions → Variables**.
+2. Add a repository variable named `IOS_SCHEME`.
+3. Set its value to your actual Xcode scheme.
+4. Save the workflow and run it from **Actions**.
+**Important:** This produces an unsigned archive, not an IPA ready for KSign. KSign needs a properly packaged IPA. We also need an actual `.xcodeproj` or `.xcworkspace` in `apps/ios`; the workflow cannot generate one from nothing.
