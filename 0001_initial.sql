@@ -1,0 +1,21 @@
+create extension if not exists pgcrypto;
+create type public.volt_role as enum('OWNER','ADMIN','SENIOR_MODERATOR','MODERATOR','SUPPORT','DEVELOPER');
+create table public.profiles(id uuid primary key references auth.users(id) on delete cascade,username text unique,display_name text,avatar_url text,created_at timestamptz not null default now());
+create table public.user_roles(user_id uuid primary key references auth.users(id) on delete cascade,role public.volt_role not null default 'SUPPORT',granted_by uuid references auth.users(id),created_at timestamptz not null default now());
+create table public.builds(id uuid primary key default gen_random_uuid(),name text not null,version text not null,description text not null default '',platform text not null default 'Windows',download_url text not null,checksum_sha256 text,published boolean not null default false,created_by uuid references auth.users(id),created_at timestamptz not null default now());
+create table public.catalog_items(id uuid primary key default gen_random_uuid(),name text not null,description text not null default '',image_url text,category text not null default 'featured',active boolean not null default true,sort_order integer not null default 0,created_by uuid references auth.users(id),created_at timestamptz not null default now());
+create table public.audit_logs(id bigint generated always as identity primary key,actor_id uuid references auth.users(id),action text not null,target_type text,target_id text,metadata jsonb not null default '{}'::jsonb,created_at timestamptz not null default now());
+alter table public.profiles enable row level security;alter table public.user_roles enable row level security;alter table public.builds enable row level security;alter table public.catalog_items enable row level security;alter table public.audit_logs enable row level security;
+create function public.current_volt_role() returns public.volt_role language sql stable security definer set search_path=public as $$select role from public.user_roles where user_id=auth.uid()$$;
+create function public.is_volt_staff() returns boolean language sql stable security definer set search_path=public as $$select exists(select 1 from public.user_roles where user_id=auth.uid())$$;
+create policy "Profiles readable by signed in users" on public.profiles for select to authenticated using(true);
+create policy "Users update own profile" on public.profiles for update to authenticated using(id=auth.uid()) with check(id=auth.uid());
+create policy "Read own role or staff roles" on public.user_roles for select to authenticated using(user_id=auth.uid() or public.is_volt_staff());
+-- Deliberately no client-side role write policy. Provision OWNER via a trusted one-time server-side process.
+create policy "Published builds public" on public.builds for select using(published or public.is_volt_staff());
+create policy "Staff manage builds" on public.builds for all to authenticated using(public.is_volt_staff()) with check(public.is_volt_staff());
+create policy "Active catalog public" on public.catalog_items for select using(active or public.is_volt_staff());
+create policy "Staff manage catalog" on public.catalog_items for all to authenticated using(public.is_volt_staff()) with check(public.is_volt_staff());
+create policy "Staff read audit logs" on public.audit_logs for select to authenticated using(public.is_volt_staff());
+create function public.handle_new_user() returns trigger language plpgsql security definer set search_path=public as $$begin insert into public.profiles(id,display_name) values(new.id,coalesce(new.raw_user_meta_data->>'full_name',new.email));return new;end;$$;
+create trigger on_auth_user_created after insert on auth.users for each row execute procedure public.handle_new_user();
